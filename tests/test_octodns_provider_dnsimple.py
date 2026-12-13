@@ -3,7 +3,7 @@
 #
 
 from os.path import dirname, join
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import Mock, call
 
 from requests import HTTPError
@@ -11,6 +11,7 @@ from requests_mock import ANY
 from requests_mock import mock as requests_mock
 
 from octodns import __VERSION__ as octodns_version
+from octodns.provider import ProviderException
 from octodns.provider.yaml import YamlProvider
 from octodns.record import Record
 from octodns.zone import Zone
@@ -21,6 +22,32 @@ from octodns_dnsimple import (
     DnsimpleClientNotFound,
     DnsimpleProvider,
 )
+
+# Core's DNSSEC contract with observed state, operations and key export,
+# unreleased at the time of writing
+octodns_supports_dnssec = hasattr(DnsimpleProvider, '_dnssec_log_ds')
+
+BASE = 'https://api.dnsimple.com/v2/42'
+
+
+def ds_record(keytag='44620', digest_type='2', digest='AB12', **kwargs):
+    ret = {
+        'id': 24,
+        'domain_id': 1010,
+        'algorithm': '8',
+        'digest': digest,
+        'digest_type': digest_type,
+        'keytag': keytag,
+        'public_key': None,
+    }
+    ret.update(kwargs)
+    return ret
+
+
+def dnssec_plan(zone, operations):
+    return Mock(
+        desired=zone, changes=[], meta={'dnssec': {'operations': operations}}
+    )
 
 
 class TestDnsimpleProvider(TestCase):
@@ -361,3 +388,391 @@ class TestDnsimpleClient(TestCase):
                 mock.last_request.headers['User-Agent']
                 == f'octodns/{octodns_version} octodns-dnsimple/{dnsimple_version}'
             )
+
+
+class TestDnsimpleDnssecClient(TestCase):
+    client = DnsimpleClient('token', 42, False)
+
+    def test_dnssec(self):
+        body = {'data': {'enabled': True, 'active': True}}
+        with requests_mock() as mock:
+            mock.get(f'{BASE}/domains/unit.tests/dnssec', json=body)
+            self.assertEqual(
+                {'enabled': True, 'active': True},
+                self.client.dnssec('unit.tests'),
+            )
+
+            mock.get(f'{BASE}/domains/nope.tests/dnssec', status_code=404)
+            with self.assertRaises(DnsimpleClientNotFound):
+                self.client.dnssec('nope.tests')
+
+    def test_dnssec_enable(self):
+        with requests_mock() as mock:
+            mock.post(
+                f'{BASE}/domains/unit.tests/dnssec',
+                status_code=201,
+                json={'data': {'enabled': True, 'active': False}},
+            )
+            self.assertEqual(
+                {'enabled': True, 'active': False},
+                self.client.dnssec_enable('unit.tests'),
+            )
+            self.assertIsNone(mock.last_request.body)
+
+            mock.post(
+                f'{BASE}/domains/bad.tests/dnssec',
+                status_code=400,
+                json={'message': 'cannot enable'},
+            )
+            with self.assertRaises(HTTPError):
+                self.client.dnssec_enable('bad.tests')
+
+    def test_dnssec_disable(self):
+        with requests_mock() as mock:
+            mock.delete(f'{BASE}/domains/unit.tests/dnssec', status_code=204)
+            self.assertIsNone(self.client.dnssec_disable('unit.tests'))
+            self.assertEqual('DELETE', mock.last_request.method)
+
+            for status in (400, 428):
+                mock.delete(
+                    f'{BASE}/domains/bad.tests/dnssec',
+                    status_code=status,
+                    json={'message': 'nope'},
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    self.client.dnssec_disable('bad.tests')
+                self.assertEqual(status, ctx.exception.response.status_code)
+
+    def test_ds_records(self):
+        url = f'{BASE}/domains/unit.tests/ds_records?page='
+        with requests_mock() as mock:
+            mock.get(
+                f'{url}1',
+                json={
+                    'data': [ds_record('1')],
+                    'pagination': {'current_page': 1, 'total_pages': 2},
+                },
+            )
+            mock.get(
+                f'{url}2',
+                json={
+                    'data': [ds_record('2')],
+                    'pagination': {'current_page': 2, 'total_pages': 2},
+                },
+            )
+            self.assertEqual(
+                ['1', '2'],
+                [r['keytag'] for r in self.client.ds_records('unit.tests')],
+            )
+            self.assertEqual(2, mock.call_count)
+
+            mock.get(
+                f'{BASE}/domains/nope.tests/ds_records?page=1', status_code=404
+            )
+            with self.assertRaises(DnsimpleClientNotFound):
+                self.client.ds_records('nope.tests')
+
+
+class TestDnsimpleDnssec(TestCase):
+    zone = Zone('unit.tests.', [])
+
+    def provider(self):
+        provider = DnsimpleProvider('test', 'token', 42)
+        provider._client = Mock()
+        # works with or without core's implementation
+        provider._dnssec_log_ds = Mock()
+        return provider
+
+    def test_supports(self):
+        self.assertTrue(DnsimpleProvider.SUPPORTS_DNSSEC)
+        self.assertFalse(
+            getattr(DnsimpleProvider, 'SUPPORTS_DNSSEC_DS_WITHDRAWAL', False)
+        )
+
+    def test_dnssec_state(self):
+        provider = self.provider()
+
+        # no domain, will be created unsigned
+        provider._client.dnssec.side_effect = DnsimpleClientNotFound()
+        self.assertEqual({'signing': False}, provider._dnssec_state(self.zone))
+        provider._client.dnssec.assert_called_once_with('unit.tests')
+
+        provider._client.dnssec.side_effect = None
+        for data, signing in (
+            ({'enabled': True, 'active': True}, True),
+            ({'enabled': True, 'active': False}, True),
+            ({'enabled': False, 'active': False}, False),
+            ({'enabled': False}, False),
+            ({}, None),
+            ({'enabled': 'yes'}, None),
+        ):
+            provider._client.dnssec.return_value = data
+            self.assertEqual(
+                {
+                    'signing': signing,
+                    'provider_state': {
+                        'enabled': data.get('enabled'),
+                        'active': data.get('active'),
+                    },
+                },
+                provider._dnssec_state(self.zone),
+                data,
+            )
+
+    def test_dnssec_keys_none(self):
+        provider = self.provider()
+
+        # no domain
+        provider._client.dnssec.side_effect = DnsimpleClientNotFound()
+        self.assertEqual([], provider._dnssec_keys(self.zone))
+
+        # not enabled, no DS lookup
+        provider._client.dnssec.side_effect = None
+        for data in ({'enabled': False}, {}):
+            provider._client.dnssec.return_value = data
+            self.assertEqual([], provider._dnssec_keys(self.zone))
+        provider._client.ds_records.assert_not_called()
+
+        # enabled, but the DS list is gone or empty
+        provider._client.dnssec.return_value = {'enabled': True}
+        provider._client.ds_records.side_effect = DnsimpleClientNotFound()
+        self.assertEqual([], provider._dnssec_keys(self.zone))
+        provider._client.ds_records.side_effect = None
+        provider._client.ds_records.return_value = []
+        self.assertEqual([], provider._dnssec_keys(self.zone))
+        provider._client.ds_records.assert_called_with('unit.tests')
+
+    def test_dnssec_keys(self):
+        provider = self.provider()
+        provider._client.dnssec.return_value = {'enabled': True}
+        provider._client.ds_records.return_value = [
+            ds_record('44620', '2', 'AA'),
+            ds_record('1234', '2', 'BB', algorithm='13'),
+            # same key, second digest type
+            ds_record('44620', '4', 'CC'),
+            # only key data, not a DS
+            ds_record(None, None, None, public_key='AwEAAb...'),
+            ds_record('9', '2', ''),
+            ds_record('9', None, 'DD'),
+            ds_record('9', '2', 'DD', algorithm=None),
+            # unknown fields are never passed on
+            ds_record('1234', '2', 'EE', algorithm='13', secret='x'),
+        ]
+        self.assertEqual(
+            [
+                {
+                    'ds': [
+                        {
+                            'key_tag': 44620,
+                            'algorithm': 8,
+                            'digest_type': 2,
+                            'digest': 'AA',
+                        },
+                        {
+                            'key_tag': 44620,
+                            'algorithm': 8,
+                            'digest_type': 4,
+                            'digest': 'CC',
+                        },
+                    ]
+                },
+                {
+                    'ds': [
+                        {
+                            'key_tag': 1234,
+                            'algorithm': 13,
+                            'digest_type': 2,
+                            'digest': 'BB',
+                        },
+                        {
+                            'key_tag': 1234,
+                            'algorithm': 13,
+                            'digest_type': 2,
+                            'digest': 'EE',
+                        },
+                    ]
+                },
+            ],
+            provider._dnssec_keys(self.zone),
+        )
+
+    # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
+    @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
+    def test_dnssec_keys_through_core(self):
+        provider = self.provider()
+        provider._client.dnssec.return_value = {'enabled': True}
+        provider._client.ds_records.return_value = [
+            ds_record('44620', '2', 'ab' * 32),
+            ds_record('44620', '4', 'cd' * 48),
+        ]
+        (key,) = provider.dnssec_keys(self.zone)
+        self.assertIsNone(key['dnskey'])
+        self.assertEqual('ksk', key['role'])
+        self.assertIsNone(key['state'])
+        self.assertEqual(44620, key['key_tag'])
+        self.assertEqual(8, key['algorithm'])
+        self.assertEqual(
+            [(2, 'ab' * 32), (4, 'cd' * 48)],
+            [(ds.digest_type, ds.digest.lower()) for ds in key['ds']],
+        )
+
+    def test_apply_dnssec_enable(self):
+        provider = self.provider()
+        provider._client.dnssec_enable.return_value = {
+            'enabled': True,
+            'active': False,
+        }
+        with self.assertLogs(provider.log, 'INFO') as logs:
+            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
+        provider._client.dnssec_enable.assert_called_once_with('unit.tests')
+        provider._dnssec_log_ds.assert_called_once_with(self.zone)
+        self.assertIn(
+            'enabled DNSSEC for unit.tests., enabled=True, active=False',
+            logs.output[-1],
+        )
+        provider._client.dnssec_disable.assert_not_called()
+
+    def test_apply_dnssec_stop_signing(self):
+        provider = self.provider()
+        with self.assertLogs(provider.log, 'INFO') as logs:
+            provider._apply_dnssec(dnssec_plan(self.zone, ['stop_signing']))
+        provider._client.dnssec_disable.assert_called_once_with('unit.tests')
+        provider._client.dnssec_enable.assert_not_called()
+        provider._dnssec_log_ds.assert_not_called()
+        self.assertIn('stopped signing unit.tests.', logs.output[-1])
+
+    def test_apply_dnssec_stop_signing_errors(self):
+        client = DnsimpleClient('token', 42, False)
+
+        # 428, not enabled, is tolerated
+        provider = self.provider()
+        provider._client = client
+        with requests_mock() as mock:
+            mock.delete(
+                f'{BASE}/domains/unit.tests/dnssec',
+                status_code=428,
+                json={'message': 'DNSSEC cannot be disabled'},
+            )
+            with self.assertLogs(provider.log, 'WARNING') as logs:
+                provider._apply_dnssec(dnssec_plan(self.zone, ['stop_signing']))
+        self.assertIn('was not enabled', logs.output[-1])
+
+        # anything else is raised
+        with requests_mock() as mock:
+            mock.delete(
+                f'{BASE}/domains/unit.tests/dnssec',
+                status_code=400,
+                json={'message': 'cannot disable'},
+            )
+            with self.assertRaises(HTTPError) as ctx:
+                provider._apply_dnssec(dnssec_plan(self.zone, ['stop_signing']))
+        self.assertEqual(400, ctx.exception.response.status_code)
+
+    def test_apply_dnssec_unknown_operation(self):
+        provider = self.provider()
+        with self.assertRaises(ProviderException) as ctx:
+            provider._apply_dnssec(dnssec_plan(self.zone, ['withdraw_ds']))
+        self.assertEqual(
+            "test: unsupported DNSSEC operation 'withdraw_ds' for unit.tests.",
+            str(ctx.exception),
+        )
+        provider._client.dnssec_enable.assert_not_called()
+        provider._client.dnssec_disable.assert_not_called()
+
+    def test_apply_dnssec_no_meta(self):
+        provider = self.provider()
+        for plan in (
+            Mock(desired=self.zone, meta=None),
+            Mock(desired=self.zone, meta={}),
+            Mock(desired=self.zone, meta={'other': {}}),
+            # octoDNS versions before Plan.meta
+            Mock(spec=['desired', 'changes']),
+        ):
+            provider._apply_dnssec(plan)
+        provider._client.dnssec_enable.assert_not_called()
+        provider._client.dnssec_disable.assert_not_called()
+
+    def test_apply_order(self):
+        # a new zone is created, then record changes, then signing
+        provider = DnsimpleProvider('test', 'token', 42)
+        provider._dnssec_log_ds = Mock()
+        base = 'https://api.dnsimple.com/v2/42'
+        with requests_mock() as mock:
+            mock.get(f'{base}/zones/unit.tests', status_code=404)
+            mock.post(f'{base}/domains', status_code=201, json={})
+            mock.post(
+                f'{base}/domains/unit.tests/dnssec',
+                status_code=201,
+                json={'data': {'enabled': True, 'active': True}},
+            )
+            provider._apply(dnssec_plan(self.zone, ['enable']))
+            self.assertEqual(
+                [
+                    ('GET', f'{base}/zones/unit.tests'),
+                    ('POST', f'{base}/domains'),
+                    ('POST', f'{base}/domains/unit.tests/dnssec'),
+                ],
+                [(r.method, r.url) for r in mock.request_history],
+            )
+        provider._dnssec_log_ds.assert_called_once_with(self.zone)
+
+    # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
+    @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
+    def test_apply_enable_log_ds(self):
+        # core's real DS logging
+        provider = self.provider()
+        del provider._dnssec_log_ds
+        provider._client.dnssec_enable.return_value = {'enabled': True}
+        provider._client.dnssec.return_value = {'enabled': True}
+        provider._client.ds_records.return_value = [
+            ds_record('44620', '2', 'ab' * 32)
+        ]
+        with self.assertLogs(provider.log, 'INFO') as logs:
+            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
+        ds_logs = [line for line in logs.output if 'DS for unit.tests.' in line]
+        self.assertEqual(1, len(ds_logs))
+        self.assertIn(f'44620 8 2 {"ab" * 32}', ds_logs[0].lower())
+
+        # an empty DS list is normal right after enabling, nothing is raised
+        provider._client.ds_records.return_value = []
+        with self.assertLogs(provider.log, 'INFO') as logs:
+            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
+        self.assertTrue(any('not available yet' in l for l in logs.output))
+
+    # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
+    @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
+    def test_plan_operations(self):
+        for enabled, state, operations in (
+            (True, {'enabled': False, 'active': False}, ['enable']),
+            (True, {'enabled': True, 'active': True}, None),
+            (True, {'enabled': True, 'active': False}, None),
+            (False, {'enabled': False, 'active': False}, None),
+            (False, {'enabled': True, 'active': True}, ['stop_signing']),
+            (False, {'enabled': True, 'active': False}, ['stop_signing']),
+        ):
+            provider = self.provider()
+            provider._client.zone.return_value = {}
+            provider._client.records.return_value = []
+            provider._client.dnssec.return_value = state
+            desired = Zone('unit.tests.', [], dnssec={'enabled': enabled})
+            plan = provider.plan(desired)
+            msg = f'{enabled} {state}'
+            if operations is None:
+                self.assertIsNone(plan, msg)
+                continue
+            self.assertEqual([], plan.changes, msg)
+            self.assertEqual(operations, plan.meta['dnssec']['operations'], msg)
+
+        # a domain that doesn't exist yet is created unsigned
+        provider = self.provider()
+        provider._client.records.side_effect = DnsimpleClientNotFound()
+        provider._client.dnssec.side_effect = DnsimpleClientNotFound()
+        desired = Zone('unit.tests.', [], dnssec={'enabled': True})
+        plan = provider.plan(desired)
+        self.assertEqual(['enable'], plan.meta['dnssec']['operations'])
+
+        # unconfigured, no DNSSEC lookup at all
+        provider = self.provider()
+        provider._client.records.return_value = []
+        self.assertIsNone(provider.plan(Zone('unit.tests.', [])))
+        provider._client.dnssec.assert_not_called()

@@ -9,7 +9,7 @@ __version__ = __VERSION__ = '1.0.1'
 import logging
 from collections import defaultdict
 
-from requests import Session
+from requests import HTTPError, Session
 
 from octodns import __VERSION__ as octodns_version
 from octodns.provider import ProviderException
@@ -64,12 +64,12 @@ class DnsimpleClient(object):
     def domain_create(self, name):
         return self._request('POST', '/domains', data={'name': name})
 
-    def zones(self):
+    def _paginate(self, path):
         ret = []
 
         page = 1
         while True:
-            data = self._request('GET', '/zones', {'page': page}).json()
+            data = self._request('GET', path, {'page': page}).json()
             ret += data['data']
             pagination = data['pagination']
             if page >= pagination['total_pages']:
@@ -77,22 +77,12 @@ class DnsimpleClient(object):
             page += 1
 
         return ret
+
+    def zones(self):
+        return self._paginate('/zones')
 
     def records(self, zone_name):
-        ret = []
-
-        page = 1
-        while True:
-            data = self._request(
-                'GET', f'/zones/{zone_name}/records', {'page': page}
-            ).json()
-            ret += data['data']
-            pagination = data['pagination']
-            if page >= pagination['total_pages']:
-                break
-            page += 1
-
-        return ret
+        return self._paginate(f'/zones/{zone_name}/records')
 
     def record_create(self, zone_name, params):
         path = f'/zones/{zone_name}/records'
@@ -102,10 +92,30 @@ class DnsimpleClient(object):
         path = f'/zones/{zone_name}/records/{record_id}'
         self._request('DELETE', path)
 
+    def dnssec(self, domain_name):
+        path = f'/domains/{domain_name}/dnssec'
+        return self._request('GET', path).json()['data']
+
+    def dnssec_enable(self, domain_name):
+        path = f'/domains/{domain_name}/dnssec'
+        return self._request('POST', path).json()['data']
+
+    def dnssec_disable(self, domain_name):
+        path = f'/domains/{domain_name}/dnssec'
+        self._request('DELETE', path)
+
+    def ds_records(self, domain_name):
+        return self._paginate(f'/domains/{domain_name}/ds_records')
+
 
 class DnsimpleProvider(BaseProvider):
     SUPPORTS_GEO = False
     SUPPORTS_DYNAMIC = False
+    # Zone signing through the /domains/{domain}/dnssec endpoint. There's
+    # deliberately no SUPPORTS_DNSSEC_DS_WITHDRAWAL: the DS record endpoints
+    # could remove the DS at the registry for domains registered with
+    # DNSimple, but this provider doesn't create or delete DS records.
+    SUPPORTS_DNSSEC = True
     SUPPORTS = set(
         (
             'A',
@@ -449,6 +459,114 @@ class DnsimpleProvider(BaseProvider):
             ):
                 self._client.record_delete(zone.name[:-1], record['id'])
 
+    def _dnssec_state(self, zone):
+        try:
+            data = self._client.dnssec(zone.name[:-1])
+        except DnsimpleClientNotFound:
+            # The zone will be created unsigned
+            return {'signing': False}
+        self.log.debug(
+            '_dnssec_state: zone=%s, enabled=%s, active=%s',
+            zone.name,
+            data.get('enabled'),
+            data.get('active'),
+        )
+        enabled = data.get('enabled')
+        # in_progress and parent_ds_seen are left out on purpose. DNSimple has
+        # no documented pending flag, and `active` is undocumented, so mapping
+        # it to in_progress could block a disable while DNSimple waits for a
+        # DS. The DS list only covers domains registered with DNSimple.
+        return {
+            'signing': enabled if isinstance(enabled, bool) else None,
+            'provider_state': {
+                'enabled': enabled,
+                'active': data.get('active'),
+            },
+        }
+
+    def _dnssec_keys(self, zone):
+        # DNSimple's API has no DNSKEYs and no key roles or states. The only
+        # keys it reports are the DS records it holds at the registry for
+        # domains registered with DNSimple, so keys are DS-only. A DNSKEY
+        # can't be built from a DS record's public_key, it has no flags.
+        domain_name = zone.name[:-1]
+        try:
+            status = self._client.dnssec(domain_name)
+            if status.get('enabled') is not True:
+                return []
+            records = self._client.ds_records(domain_name)
+        except DnsimpleClientNotFound:
+            return []
+
+        # Every numeric field in the API is a string. Group by key tag and
+        # algorithm, keeping first-seen order. No state is reported, during
+        # an automatic rollover the registry may hold both old and new DS.
+        groups = {}
+        for record in records:
+            fields = [
+                record.get(f)
+                for f in ('keytag', 'algorithm', 'digest_type', 'digest')
+            ]
+            if any(f in (None, '') for f in fields):
+                # Records with only public_key/KEY data
+                continue
+            keytag, algorithm, digest_type, digest = fields
+            groups.setdefault((int(keytag), int(algorithm)), []).append(
+                {
+                    'key_tag': int(keytag),
+                    'algorithm': int(algorithm),
+                    'digest_type': int(digest_type),
+                    'digest': digest,
+                }
+            )
+        return [{'ds': ds} for ds in groups.values()]
+
+    # Operation names from core's BaseProvider.DNSSEC_OP_*, spelled out so
+    # this module still imports against versions of octoDNS without them
+    _DNSSEC_OP_ENABLE = 'enable'
+    _DNSSEC_OP_STOP_SIGNING = 'stop_signing'
+
+    def _apply_dnssec(self, plan):
+        # Plan.meta only exists in octoDNS 1.11 and later
+        meta = getattr(plan, 'meta', None) or {}
+        dnssec = meta.get('dnssec')
+        if not dnssec:
+            return
+        desired = plan.desired
+        domain_name = desired.name[:-1]
+        for operation in dnssec['operations']:
+            if operation == self._DNSSEC_OP_ENABLE:
+                data = self._client.dnssec_enable(domain_name)
+                self.log.info(
+                    '_apply: enabled DNSSEC for %s, enabled=%s, active=%s',
+                    desired.name,
+                    data.get('enabled'),
+                    data.get('active'),
+                )
+                # Right after enabling the DS list is normally empty, DNSimple
+                # only adds the registry DS once the signed zone is served
+                # everywhere, and never for domains registered elsewhere.
+                self._dnssec_log_ds(desired)
+            elif operation == self._DNSSEC_OP_STOP_SIGNING:
+                # DNSimple removes the registry DS itself for domains
+                # registered with it. For others the DS must be removed at the
+                # registrar first, core's safety checks enforce that.
+                try:
+                    self._client.dnssec_disable(domain_name)
+                except HTTPError as e:
+                    if e.response.status_code != 428:
+                        raise
+                    self.log.warning(
+                        '_apply: DNSSEC for %s was not enabled', desired.name
+                    )
+                else:
+                    self.log.info('_apply: stopped signing %s', desired.name)
+            else:
+                raise ProviderException(
+                    f'{self.id}: unsupported DNSSEC operation {operation!r} '
+                    f'for {desired.name}'
+                )
+
     def _apply(self, plan):
         desired = plan.desired
         changes = plan.changes
@@ -466,6 +584,10 @@ class DnsimpleProvider(BaseProvider):
         for change in changes:
             class_name = change.__class__.__name__
             getattr(self, f'_apply_{class_name}')(change)
+
+        # Signing state is zone-level and arrives through plan meta, after the
+        # domain exists
+        self._apply_dnssec(plan)
 
         # Clear out the cache if any
         self._zone_records.pop(desired.name, None)

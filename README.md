@@ -54,6 +54,26 @@ All octoDNS record types are supported, there are some restrictions on CAA tags.
 
 DnsimpleProvider does not support dynamic records.
 
+#### DNSSEC
+
+DnsimpleProvider can turn [DNSSEC](https://support.dnsimple.com/articles/dnssec/) signing on and off with the zone-level `dnssec` setting in octoDNS versions that support it. Multi-signer DNSSEC isn't supported.
+
+```yaml
+zones:
+  example.com.:
+    sources:
+      - config
+    targets:
+      - dnsimple
+    dnssec:
+      enabled: true
+```
+
+- **Enabling** starts signing. For domains registered with DNSimple, DNSimple adds the DS record at the registry once the signed zone is served. For domains registered elsewhere, DNSimple emails you the DS record. The API doesn't return it, so octoDNS can't log it for you.
+- **Disabling** takes one step and stops signing. For domains registered elsewhere, remove the DS record at the registrar first. For domains registered with DNSimple, DNSimple removes the DS record itself when it stops signing. octoDNS's safety checks refuse to stop signing while a DS record is at the parent, so for these domains the step needs `--force-dnssec-disable`. Resolvers that still cache the old DS record treat the zone as bogus until its TTL expires.
+
+`dnssec_keys(zone)` returns only the DS records DNSimple holds at the registry, grouped by key tag and algorithm. It returns no DNSKEY records and no key state. A zone that doesn't exist, isn't signed, or is registered elsewhere has no keys.
+
 ### Development
 
 See the [/script/](/script/) directory for some tools to help with the development process. They generally follow the [Script to rule them all](https://github.com/github/scripts-to-rule-them-all) pattern. Most useful is `./script/bootstrap` which will create a venv and install both the runtime and development related requirements. It will also hook up a pre-commit hook that covers most of what's run by CI.
