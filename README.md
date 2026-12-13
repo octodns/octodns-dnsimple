@@ -76,7 +76,7 @@ zones:
 
 **Disabling** depends on the registrar. Resolvers that still cache the old DS record treat the zone as bogus until its TTL expires, so wait out the TTL before stopping signing.
 
-- Registered with DNSimple: while DNSimple's registry list has DS records, octoDNS reports a DS at the parent and holds the disable. Each sync logs a warning and changes nothing, and `--force-dnssec-disable` doesn't override it. To disable, remove the DS records from the domain's DS Records in DNSimple, or disable DNSSEC in DNSimple's dashboard. A later sync then either finds the zone unsigned and does nothing, or, with the registry list empty, stops signing once octoDNS's live DS check passes.
+- Registered with DNSimple: while DNSimple's registry list has DS records, octoDNS reports a DS at the parent and holds the disable. Each sync logs a warning and changes nothing, and `--force-dnssec-disable` doesn't override it. To disable, remove the DS records from the domain's DS Records in DNSimple, wait out the old DS record's TTL, then sync. With the registry list empty, the sync stops signing once octoDNS's live DS check passes. Disabling DNSSEC in DNSimple's dashboard instead stops signing and removes the DS record in one step, which makes the zone bogus for resolvers until the cached DS record's TTL expires. A later sync then finds the zone unsigned and does nothing.
 - Registered elsewhere: remove the DS record at the registrar first and wait for its TTL. The next sync stops signing once octoDNS's live DS check finds no DS record.
 
 `dnssec_keys(zone)` always returns no keys. The registry's DS list appears in the plan's DNSSEC state instead, as `parent_ds_seen` and in `provider_state`.

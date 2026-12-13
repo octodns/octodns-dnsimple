@@ -806,8 +806,7 @@ class TestDnsimpleDnssec(TestCase):
     def test_plan_operations(self):
         held = (
             'Not stopping DNSSEC signing for unit.tests., the provider still '
-            'sees a DS for the zone at its parent; signing will stop in a '
-            'later sync once the DS is gone'
+            'sees a DS for the zone at its parent'
         )
         registered = {'state': 'registered'}
         hosted = {'state': 'hosted'}
