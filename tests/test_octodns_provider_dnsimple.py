@@ -13,7 +13,7 @@ from requests_mock import mock as requests_mock
 from octodns import __VERSION__ as octodns_version
 from octodns.provider import ProviderException
 from octodns.provider.yaml import YamlProvider
-from octodns.record import Record
+from octodns.record import Create, Record
 from octodns.zone import Zone
 
 from octodns_dnsimple import __VERSION__ as dnsimple_version
@@ -557,7 +557,14 @@ class TestDnsimpleDnssec(TestCase):
             ds_record('9', '2', 'DD', algorithm=None),
             # unknown fields are never passed on
             ds_record('1234', '2', 'EE', algorithm='13', secret='x'),
+            # malformed, skipped without hiding the others
+            ds_record('abc', '2', 'FF'),
+            ds_record('9', 'SHA256', 'FF'),
         ]
+        with self.assertLogs(provider.log, 'WARNING') as logs:
+            keys = provider._dnssec_keys(self.zone)
+        self.assertEqual(2, len(logs.output))
+        self.assertIn('skipping malformed DS record', logs.output[0])
         self.assertEqual(
             [
                 {
@@ -593,7 +600,7 @@ class TestDnsimpleDnssec(TestCase):
                     ]
                 },
             ],
-            provider._dnssec_keys(self.zone),
+            keys,
         )
 
     # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
@@ -705,11 +712,18 @@ class TestDnsimpleDnssec(TestCase):
                 status_code=201,
                 json={'data': {'enabled': True, 'active': True}},
             )
-            provider._apply(dnssec_plan(self.zone, ['enable']))
+            mock.post(f'{base}/zones/unit.tests/records', status_code=201)
+            plan = dnssec_plan(self.zone, ['enable'])
+            record = Record.new(
+                self.zone, 'www', {'ttl': 300, 'type': 'A', 'value': '1.2.3.4'}
+            )
+            plan.changes = [Create(record)]
+            provider._apply(plan)
             self.assertEqual(
                 [
                     ('GET', f'{base}/zones/unit.tests'),
                     ('POST', f'{base}/domains'),
+                    ('POST', f'{base}/zones/unit.tests/records'),
                     ('POST', f'{base}/domains/unit.tests/dnssec'),
                 ],
                 [(r.method, r.url) for r in mock.request_history],

@@ -473,7 +473,7 @@ class DnsimpleProvider(BaseProvider):
         )
         enabled = data.get('enabled')
         # in_progress and parent_ds_seen are left out on purpose. DNSimple has
-        # no documented pending flag, and `active` is undocumented, so mapping
+        # no documented pending flag, and what `active` means isn't documented, so mapping
         # it to in_progress could block a disable while DNSimple waits for a
         # DS. The DS list only covers domains registered with DNSimple.
         return {
@@ -486,9 +486,12 @@ class DnsimpleProvider(BaseProvider):
 
     def _dnssec_keys(self, zone):
         # DNSimple's API has no DNSKEYs and no key roles or states. The only
-        # keys it reports are the DS records it holds at the registry for
-        # domains registered with DNSimple, so keys are DS-only. A DNSKEY
-        # can't be built from a DS record's public_key, it has no flags.
+        # keys it reports are the DS records at the registry for domains
+        # registered with DNSimple, so keys are DS-only. The list can also
+        # hold DS records added by hand, for example for another signer, and
+        # the API doesn't tell them apart from the ones DNSimple manages. A
+        # DNSKEY can't be built from a DS record's public_key, it has no
+        # flags.
         domain_name = zone.name[:-1]
         try:
             status = self._client.dnssec(domain_name)
@@ -511,11 +514,25 @@ class DnsimpleProvider(BaseProvider):
                 # Records with only public_key/KEY data
                 continue
             keytag, algorithm, digest_type, digest = fields
-            groups.setdefault((int(keytag), int(algorithm)), []).append(
+            try:
+                keytag, algorithm, digest_type = (
+                    int(keytag),
+                    int(algorithm),
+                    int(digest_type),
+                )
+            except ValueError:
+                # Skip it rather than hide the zone's other DS records
+                self.log.warning(
+                    '_dnssec_keys: skipping malformed DS record %s for %s',
+                    record.get('id'),
+                    zone.name,
+                )
+                continue
+            groups.setdefault((keytag, algorithm), []).append(
                 {
-                    'key_tag': int(keytag),
-                    'algorithm': int(algorithm),
-                    'digest_type': int(digest_type),
+                    'key_tag': keytag,
+                    'algorithm': algorithm,
+                    'digest_type': digest_type,
                     'digest': digest,
                 }
             )
