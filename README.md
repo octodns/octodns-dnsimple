@@ -69,13 +69,17 @@ zones:
       enabled: true
 ```
 
-- **Enabling** starts signing. For domains registered with DNSimple, DNSimple adds the DS record at the registry once the signed zone is served. For domains registered elsewhere, DNSimple emails you the DS record. The API doesn't return it, so octoDNS can't log it for you.
-- **Disabling** takes one step and stops signing. For domains registered elsewhere, remove the DS record at the registrar first. For domains registered with DNSimple, DNSimple removes the DS record itself when it stops signing. octoDNS's safety checks refuse to stop signing while a DS record is at the parent, so for these domains the step needs `--force-dnssec-disable`. Resolvers that still cache the old DS record treat the zone as bogus until its TTL expires.
+**Enabling** starts signing. DNSimple's API doesn't expose the DS records or keys, so octoDNS can't report them. The sync logs that the zone's DNSSEC keys aren't available yet, and no DS to publish. Where you get the DS depends on the registrar:
 
-`dnssec_keys(zone)` returns only the DS records DNSimple holds at the registry, grouped by key tag and algorithm. It returns no DNSKEY records and no key state. A zone that doesn't exist or isn't signed has no keys.
+- Registered with DNSimple: DNSimple adds the DS record at the registry itself once it serves the signed zone. It shows under DS Records on the domain's Registration tab in DNSimple's dashboard. There's nothing to publish by hand.
+- Registered elsewhere: DNSimple emails you the DS record (DS and KEY data) after you enable DNSSEC. Publish it at your registrar. According to [DNSimple's support article](https://support.dnsimple.com/articles/enabling-dnssec/), DNSimple disables DNSSEC if the DS record isn't at the registrar within 7 days, and a later sync then plans enabling again, so after a re-enable publish the DS record from DNSimple's newest email.
 
-- For domains registered with DNSimple, the reported DS records are the ones at the registry, which DNSimple manages for its own keys. You don't need to publish them by hand. During a key rotation, both the old and the new DS records may be reported. The registry's list also includes any DS record added by hand, for example for another signer, and the API doesn't tell those apart from DNSimple's own.
-- For domains registered elsewhere, octoDNS can't report the DS record. Get it from DNSimple directly, which emails it to you after enabling, and publish it at your registrar. According to [DNSimple's support article](https://support.dnsimple.com/articles/enabling-dnssec/), DNSimple disables DNSSEC if the DS record isn't at the registrar within 7 days, and a later sync then plans enabling again, so after a re-enable publish the DS record from DNSimple's newest email.
+**Disabling** depends on the registrar. Resolvers that still cache the old DS record treat the zone as bogus until its TTL expires, so wait out the TTL before stopping signing.
+
+- Registered with DNSimple: while DNSimple's registry list has DS records, octoDNS reports a DS at the parent and holds the disable. Each sync logs a warning and changes nothing, and `--force-dnssec-disable` doesn't override it. To disable, remove the DS records from the domain's DS Records in DNSimple, or disable DNSSEC in DNSimple's dashboard. A later sync then either finds the zone unsigned and does nothing, or, with the registry list empty, stops signing once octoDNS's live DS check passes.
+- Registered elsewhere: remove the DS record at the registrar first and wait for its TTL. The next sync stops signing once octoDNS's live DS check finds no DS record.
+
+`dnssec_keys(zone)` always returns no keys. The registry's DS list appears in the plan's DNSSEC state instead, as `parent_ds_seen` and in `provider_state`.
 
 ### Development
 
