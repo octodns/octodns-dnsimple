@@ -75,7 +75,7 @@ zones:
 `dnssec_keys(zone)` returns only the DS records DNSimple holds at the registry, grouped by key tag and algorithm. It returns no DNSKEY records and no key state. A zone that doesn't exist or isn't signed has no keys.
 
 - For domains registered with DNSimple, the reported DS records are the ones DNSimple manages at the registry. You don't need to publish them by hand. During a key rotation, both the old and the new DS records may be reported.
-- For domains registered elsewhere, octoDNS can't report the DS record. Get it from DNSimple directly, from the email DNSimple sends or the DNSSEC page of the domain in DNSimple, and publish it at your registrar.
+- For domains registered elsewhere, octoDNS can't report the DS record. Get it from DNSimple directly, which emails it to you after enabling, and publish it at your registrar.
 
 ### Development
 
