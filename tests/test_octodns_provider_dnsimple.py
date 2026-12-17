@@ -12,6 +12,7 @@ from requests_mock import mock as requests_mock
 
 from octodns import __VERSION__ as octodns_version
 from octodns.provider import ProviderException
+from octodns.provider.plan import Plan
 from octodns.provider.yaml import YamlProvider
 from octodns.record import Create, Record
 from octodns.zone import Zone
@@ -47,7 +48,9 @@ def ds_record(keytag='44620', digest_type='2', digest='AB12', **kwargs):
 
 def dnssec_plan(zone, operations):
     return Mock(
-        desired=zone, changes=[], meta={'dnssec': {'operations': operations}}
+        desired=zone,
+        changes=[],
+        dnssec_meta={'dnssec': {'operations': operations}},
     )
 
 
@@ -740,15 +743,34 @@ class TestDnsimpleDnssec(TestCase):
     def test_apply_dnssec_no_meta(self):
         provider = self.provider()
         for plan in (
-            Mock(desired=self.zone, meta=None),
-            Mock(desired=self.zone, meta={}),
-            Mock(desired=self.zone, meta={'other': {}}),
-            # octoDNS versions before Plan.meta
-            Mock(spec=['desired', 'changes']),
+            Mock(desired=self.zone, dnssec_meta=None),
+            # octoDNS versions without Plan.dnssec_meta
+            Mock(spec=['desired', 'changes', 'meta']),
         ):
             provider._apply_dnssec(plan)
         provider._client.dnssec_enable.assert_not_called()
         provider._client.dnssec_disable.assert_not_called()
+
+    # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
+    @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
+    def test_apply_dnssec_real_plan(self):
+        meta = {'dnssec': {'operations': ['stop_signing']}}
+        # operations in meta are ignored without the zone's DNSSEC config
+        for dnssec in ({}, {'enabled': 'yes'}):
+            provider = self.provider()
+            desired = Zone('unit.tests.', [], dnssec=dnssec)
+            provider._apply_dnssec(Plan(None, desired, [], True, meta=meta))
+            provider._client.dnssec_disable.assert_not_called()
+        # and with no operations
+        provider = self.provider()
+        desired = Zone('unit.tests.', [], dnssec={'enabled': False})
+        provider._apply_dnssec(
+            Plan(None, desired, [], True, meta={'dnssec': {'operations': []}})
+        )
+        provider._client.dnssec_disable.assert_not_called()
+        # applied when the zone configures dnssec.enabled
+        provider._apply_dnssec(Plan(None, desired, [], True, meta=meta))
+        provider._client.dnssec_disable.assert_called_once_with('unit.tests')
 
     def test_apply_order(self):
         # a new zone is created, then record changes, then signing

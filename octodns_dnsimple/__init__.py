@@ -542,11 +542,13 @@ class DnsimpleProvider(BaseProvider):
     _DNSSEC_OP_STOP_SIGNING = 'stop_signing'
 
     def _apply_dnssec(self, plan):
-        # Plan.meta only exists in octoDNS 1.11 and later
-        meta = getattr(plan, 'meta', None) or {}
-        dnssec = meta.get('dnssec')
-        if not dnssec:
+        # Core's DNSSEC part of the plan meta, exactly what its processors
+        # and disable checks see. Versions of octoDNS without DNSSEC support
+        # don't have Plan.dnssec_meta and never plan DNSSEC operations.
+        dnssec_meta = getattr(plan, 'dnssec_meta', None)
+        if dnssec_meta is None:
             return
+        dnssec = dnssec_meta['dnssec']
         desired = plan.desired
         domain_name = desired.name[:-1]
         for operation in dnssec['operations']:
@@ -608,8 +610,8 @@ class DnsimpleProvider(BaseProvider):
             class_name = change.__class__.__name__
             getattr(self, f'_apply_{class_name}')(change)
 
-        # Signing state is zone-level and arrives through plan meta, after the
-        # domain exists
+        # Signing state is zone-level and arrives through the plan's
+        # dnssec_meta, applied after the domain exists
         self._apply_dnssec(plan)
 
         # Clear out the cache if any
