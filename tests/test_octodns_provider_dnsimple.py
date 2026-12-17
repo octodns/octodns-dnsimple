@@ -706,6 +706,26 @@ class TestDnsimpleDnssec(TestCase):
                 provider._apply_dnssec(dnssec_plan(self.zone, ['stop_signing']))
         self.assertEqual(400, ctx.exception.response.status_code)
 
+    # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
+    @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
+    def test_operation_names_match_core(self):
+        from octodns.provider.base import DnssecOperation
+
+        self.assertEqual(
+            DnssecOperation.ENABLE, DnsimpleProvider._DNSSEC_OP_ENABLE
+        )
+        self.assertEqual(
+            DnssecOperation.STOP_SIGNING,
+            DnsimpleProvider._DNSSEC_OP_STOP_SIGNING,
+        )
+        # the enum members core puts in plan meta are handled
+        provider = self.provider()
+        provider._client.dnssec_disable.return_value = None
+        provider._apply_dnssec(
+            dnssec_plan(self.zone, [DnssecOperation.STOP_SIGNING])
+        )
+        provider._client.dnssec_disable.assert_called_once_with('unit.tests')
+
     def test_apply_dnssec_unknown_operation(self):
         provider = self.provider()
         with self.assertRaises(ProviderException) as ctx:

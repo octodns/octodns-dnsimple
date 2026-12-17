@@ -535,8 +535,9 @@ class DnsimpleProvider(BaseProvider):
         # isn't reported as keys, see parent_ds_seen in _dnssec_state instead.
         return []
 
-    # Operation names from core's BaseProvider.DNSSEC_OP_*, spelled out so
-    # this module still imports against versions of octoDNS without them
+    # Values of core's DnssecOperation, spelled out so this module still
+    # imports against versions of octoDNS without it. The members are str
+    # enums, so they compare equal to these.
     _DNSSEC_OP_ENABLE = 'enable'
     _DNSSEC_OP_STOP_SIGNING = 'stop_signing'
 
