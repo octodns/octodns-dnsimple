@@ -8,4 +8,4 @@ source "${SCRIPT_PATH}/common.sh"
 export DNSIMPLE_ACCOUNT=
 export DNSIMPLE_TOKEN=
 
-pytest --disable-network "$@"
+pytest --disable-socket "$@"
