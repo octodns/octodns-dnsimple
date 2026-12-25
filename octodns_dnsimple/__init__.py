@@ -400,7 +400,7 @@ class DnsimpleProvider(BaseProvider):
         for value in record.values:
             content = (
                 f'{value.order} {value.preference} "{value.flags}" '
-                f'"{value.service}" "{value.preference}" {value.flags}'
+                f'"{value.service}" "{value.regexp}" {value.replacement}'
             )
             yield {
                 'content': content,
