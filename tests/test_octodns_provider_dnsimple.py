@@ -187,6 +187,28 @@ class TestDnsimpleProvider(TestCase):
                 zone.records,
             )
 
+    def test_caa_value_with_spaces(self):
+        provider = DnsimpleProvider('test', 'token', 42)
+        zone = Zone('unit.tests.', [])
+        record = Record.new(
+            zone,
+            '',
+            {
+                'ttl': 3600,
+                'type': 'CAA',
+                'value': {
+                    'flags': 0,
+                    'tag': 'issue',
+                    'value': 'ca.unit.tests; validationmethods=dns-01',
+                },
+            },
+        )
+
+        # what we write to the API has to be readable when we get it back
+        written = list(provider._params_for_CAA(record))
+        read = Record.new(zone, '', provider._data_for_CAA('CAA', written))
+        self.assertEqual(record.values, read.values)
+
     def test_apply(self):
         provider = DnsimpleProvider('test', 'token', 42, strict_supports=False)
 
