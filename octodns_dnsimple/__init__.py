@@ -152,7 +152,7 @@ class DnsimpleProvider(BaseProvider):
     def _data_for_CAA(self, _type, records):
         values = []
         for record in records:
-            flags, tag, value = record['content'].split(' ')
+            flags, tag, value = record['content'].split(' ', 2)
             values.append({'flags': flags, 'tag': tag, 'value': value[1:-1]})
         return {'ttl': records[0]['ttl'], 'type': _type, 'values': values}
 
