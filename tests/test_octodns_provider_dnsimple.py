@@ -275,6 +275,33 @@ class TestDnsimpleProvider(TestCase):
                 ),
             ]
         )
+        # NAPTR content is written in the form we read, see page-2 fixture
+        provider._client._request.assert_has_calls(
+            [
+                call(
+                    'POST',
+                    '/zones/unit.tests/records',
+                    data={
+                        'content': '10 100 "S" "SIP+D2U" '
+                        '"!^.*$!sip:info@bar.example.com!" .',
+                        'type': 'NAPTR',
+                        'name': 'naptr',
+                        'ttl': 600,
+                    },
+                ),
+                call(
+                    'POST',
+                    '/zones/unit.tests/records',
+                    data={
+                        'content': '100 100 "U" "SIP+D2U" '
+                        '"!^.*$!sip:info@bar.example.com!" .',
+                        'type': 'NAPTR',
+                        'name': 'naptr',
+                        'ttl': 600,
+                    },
+                ),
+            ]
+        )
         # expected number of total calls
         self.assertEqual(27, provider._client._request.call_count)
 
