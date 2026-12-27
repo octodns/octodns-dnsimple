@@ -560,9 +560,6 @@ class DnsimpleProvider(BaseProvider):
                     data.get('enabled'),
                     data.get('active'),
                 )
-                # DNSimple's API doesn't expose the DS or keys, so core logs
-                # that nothing is available to publish yet.
-                self._dnssec_log_ds(desired)
             elif operation == self._DNSSEC_OP_STOP_SIGNING:
                 # Only planned once there's no DS at the parent: core holds it
                 # while DNSimple's registry list has DS records

@@ -27,7 +27,7 @@ from octodns_dnsimple import (
 
 # Core's DNSSEC contract with observed state, operations and key export,
 # unreleased at the time of writing
-octodns_supports_dnssec = hasattr(DnsimpleProvider, '_dnssec_log_ds')
+octodns_supports_dnssec = hasattr(Plan, 'dnssec_meta')
 
 BASE = 'https://api.dnsimple.com/v2/42'
 
@@ -542,8 +542,6 @@ class TestDnsimpleDnssec(TestCase):
     def provider(self):
         provider = DnsimpleProvider('test', 'token', 42)
         provider._client = Mock()
-        # works with or without core's implementation
-        provider._dnssec_log_ds = Mock()
         return provider
 
     def test_supports(self):
@@ -696,7 +694,6 @@ class TestDnsimpleDnssec(TestCase):
         with self.assertLogs(provider.log, 'INFO') as logs:
             provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
         provider._client.dnssec_enable.assert_called_once_with('unit.tests')
-        provider._dnssec_log_ds.assert_called_once_with(self.zone)
         self.assertIn(
             'enabled DNSSEC for unit.tests., enabled=True, active=False',
             logs.output[-1],
@@ -709,7 +706,6 @@ class TestDnsimpleDnssec(TestCase):
             provider._apply_dnssec(dnssec_plan(self.zone, ['stop_signing']))
         provider._client.dnssec_disable.assert_called_once_with('unit.tests')
         provider._client.dnssec_enable.assert_not_called()
-        provider._dnssec_log_ds.assert_not_called()
         self.assertIn('stopped signing unit.tests.', logs.output[-1])
 
     def test_apply_dnssec_stop_signing_errors(self):
@@ -824,7 +820,6 @@ class TestDnsimpleDnssec(TestCase):
     def test_apply_order(self):
         # a new zone is created, then record changes, then signing
         provider = DnsimpleProvider('test', 'token', 42)
-        provider._dnssec_log_ds = Mock()
         base = 'https://api.dnsimple.com/v2/42'
         with requests_mock() as mock:
             mock.get(f'{base}/zones/unit.tests', status_code=404)
@@ -850,46 +845,34 @@ class TestDnsimpleDnssec(TestCase):
                 ],
                 [(r.method, r.url) for r in mock.request_history],
             )
-        provider._dnssec_log_ds.assert_called_once_with(self.zone)
 
     # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released
     @skipIf(not octodns_supports_dnssec, 'octoDNS without DNSSEC support')
-    def test_apply_enable_log_ds(self):
-        # core's real DS logging, nothing is available from DNSimple's API
+    def test_apply_enable_through_core(self):
+        # core's apply points at octodns-dnssec after an enable, the provider
+        # looks up and logs no DS itself
         provider = self.provider()
-        del provider._dnssec_log_ds
         provider._client.dnssec_enable.return_value = {'enabled': True}
-        provider._client.dnssec.return_value = {'enabled': True}
-        provider._client.domain.return_value = {'state': 'registered'}
-        provider._client.ds_records.return_value = [
-            ds_record('44620', '2', 'ab' * 32)
-        ]
+        desired = Zone('unit.tests.', [], dnssec={'enabled': True})
+        plan = Plan(
+            None, desired, [], True, meta={'dnssec': {'operations': ['enable']}}
+        )
         with self.assertLogs(provider.log, 'INFO') as logs:
-            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
+            self.assertEqual(0, provider.apply(plan))
+        provider._client.dnssec_enable.assert_called_once_with('unit.tests')
+        provider._client.ds_records.assert_not_called()
         self.assertEqual(
             [
+                'INFO:DnsimpleProvider[test]:apply: making 0 changes to unit.tests.',
                 'INFO:DnsimpleProvider[test]:_apply: enabled DNSSEC for unit.tests., enabled=True, active=None',
-                'INFO:DnsimpleProvider[test]:DNSSEC keys for unit.tests. are not available yet, its DS records can be retrieved later',
             ],
-            logs.output,
+            logs.output[:2],
         )
-
-        # an unrecognized status holds, core says the DS isn't ready
-        provider._client.dnssec.return_value = {'enabled': 'weird'}
-        with self.assertLogs(provider.log, 'INFO') as logs:
-            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
-        self.assertEqual(
-            "INFO:DnsimpleProvider[test]:DS records for unit.tests. are not ready to publish at the parent, the target's signing state is unknown; run octodns-dnssec later to get them",
-            logs.output[-1],
-        )
-
-        # so does a zone that isn't signing
-        provider._client.dnssec.return_value = {'enabled': False}
-        with self.assertLogs(provider.log, 'INFO') as logs:
-            provider._apply_dnssec(dnssec_plan(self.zone, ['enable']))
-        self.assertEqual(
-            "INFO:DnsimpleProvider[test]:DS records for unit.tests. are not ready to publish at the parent, the target isn't signing; run octodns-dnssec later to get them",
-            logs.output[-1],
+        self.assertEqual(3, len(logs.output))
+        self.assertIn(
+            'apply: applied a DNSSEC enable for unit.tests., once it\'s '
+            'signing run octodns-dnssec --output-format records',
+            logs.output[2],
         )
 
     # TODO(dnssec): remove this skip once octodns core with DNSSEC support is released

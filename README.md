@@ -69,7 +69,7 @@ zones:
       enabled: true
 ```
 
-**Enabling** starts signing. DNSimple's API doesn't expose the DS records or keys, so octoDNS can't report them. The sync logs that the zone's DNSSEC keys aren't available yet, and no DS to publish. Where you get the DS depends on the registrar:
+**Enabling** starts signing. DNSimple's API doesn't expose the DS records or keys, so octoDNS can't report them. After the enable, the sync points to `octodns-dnssec --output-format records` for the DS records, but for a DNSimple zone it reports that no keys are reported yet. Where you get the DS depends on the registrar:
 
 - Registered with DNSimple: DNSimple adds the DS record at the registry itself once it serves the signed zone. It shows under DS Records on the domain's Registration tab in DNSimple's dashboard. There's nothing to publish by hand.
 - Registered elsewhere: DNSimple emails you the DS record (DS and KEY data) after you enable DNSSEC. Publish it at your registrar. According to [DNSimple's support article](https://support.dnsimple.com/articles/enabling-dnssec/), DNSimple disables DNSSEC if the DS record isn't at the registrar within 7 days, and a later sync then plans enabling again, so after a re-enable publish the DS record from DNSimple's newest email.
