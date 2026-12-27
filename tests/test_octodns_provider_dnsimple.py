@@ -218,6 +218,28 @@ class TestDnsimpleProvider(TestCase):
                 zone.records,
             )
 
+    def test_caa_value_with_spaces(self):
+        provider = DnsimpleProvider('test', 'token', 42)
+        zone = Zone('unit.tests.', [])
+        record = Record.new(
+            zone,
+            '',
+            {
+                'ttl': 3600,
+                'type': 'CAA',
+                'value': {
+                    'flags': 0,
+                    'tag': 'issue',
+                    'value': 'ca.unit.tests; validationmethods=dns-01',
+                },
+            },
+        )
+
+        # what we write to the API has to be readable when we get it back
+        written = list(provider._params_for_CAA(record))
+        read = Record.new(zone, '', provider._data_for_CAA('CAA', written))
+        self.assertEqual(record.values, read.values)
+
     def test_apply(self):
         provider = DnsimpleProvider('test', 'token', 42, strict_supports=False)
 
@@ -301,6 +323,33 @@ class TestDnsimpleProvider(TestCase):
                         'priority': 10,
                         'type': 'SRV',
                         'name': '_srv._tcp',
+                        'ttl': 600,
+                    },
+                ),
+            ]
+        )
+        # NAPTR content is written in the form we read, see page-2 fixture
+        provider._client._request.assert_has_calls(
+            [
+                call(
+                    'POST',
+                    '/zones/unit.tests/records',
+                    data={
+                        'content': '10 100 "S" "SIP+D2U" '
+                        '"!^.*$!sip:info@bar.example.com!" .',
+                        'type': 'NAPTR',
+                        'name': 'naptr',
+                        'ttl': 600,
+                    },
+                ),
+                call(
+                    'POST',
+                    '/zones/unit.tests/records',
+                    data={
+                        'content': '100 100 "U" "SIP+D2U" '
+                        '"!^.*$!sip:info@bar.example.com!" .',
+                        'type': 'NAPTR',
+                        'name': 'naptr',
                         'ttl': 600,
                     },
                 ),

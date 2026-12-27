@@ -22,7 +22,7 @@ export DNSIMPLE_ACCOUNT=
 export DNSIMPLE_TOKEN=
 
 pytest \
-  --disable-network \
+  --disable-socket \
   --cov-reset \
   --cov=$SOURCE_DIR \
   --cov-fail-under=100 \
